@@ -25,3 +25,4 @@ def replace_api_url():
             print(f"Updated {filepath}")
 
 replace_api_url()
+

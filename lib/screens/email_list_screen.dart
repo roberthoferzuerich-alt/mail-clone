@@ -44,7 +44,6 @@ class _EmailListScreenState extends State<EmailListScreen> {
         headers: {
           'Accept': 'application/json',
           'Authorization': 'Bearer $token',
-          
         },
       );
       if (response.statusCode == 200) {
@@ -67,7 +66,6 @@ class _EmailListScreenState extends State<EmailListScreen> {
           '$apiUrl/emails/counts${selectedAccount != null ? '?account_id=${selectedAccount!['id']}' : ''}',
         ),
         headers: {
-          
           'Authorization': 'Bearer $token',
           'Accept': 'application/json',
         },
@@ -85,20 +83,27 @@ class _EmailListScreenState extends State<EmailListScreen> {
 
   Future<void> fetchEmails() async {
     final token = await AuthService().getToken();
-    
+
     // 1. Lokale Mails sofort laden (wenn ein Konto ausgewÃ¤hlt ist und nicht gesucht wird)
     if (selectedAccount != null && searchQuery.isEmpty) {
-      final localEmails = await DatabaseService().getEmails(selectedAccount!['id'], currentFolder);
+      final localEmails = await DatabaseService().getEmails(
+        selectedAccount!['id'],
+        currentFolder,
+      );
       if (localEmails.isNotEmpty) {
         setState(() {
           emails = localEmails;
           isLoading = false;
         });
       } else {
-        setState(() { isLoading = true; });
+        setState(() {
+          isLoading = true;
+        });
       }
     } else {
-      setState(() { isLoading = true; });
+      setState(() {
+        isLoading = true;
+      });
     }
 
     // 2. Im Hintergrund vom Server holen
@@ -108,15 +113,14 @@ class _EmailListScreenState extends State<EmailListScreen> {
           '$apiUrl/emails?folder=$currentFolder&search=$searchQuery${selectedAccount != null ? '&account_id=${selectedAccount!['id']}' : ''}',
         ),
         headers: {
-          
           'Authorization': 'Bearer $token',
           'Accept': 'application/json',
         },
       );
-      
+
       if (response.statusCode == 200) {
         final List<dynamic> serverEmails = json.decode(response.body);
-        
+
         // Lokal cachen, wenn es keine Suche ist
         if (selectedAccount != null && searchQuery.isEmpty) {
           // FÃ¼ge die account_id zu den Mails hinzu, falls sie fehlt
@@ -125,7 +129,7 @@ class _EmailListScreenState extends State<EmailListScreen> {
           }
           await DatabaseService().saveEmails(serverEmails);
         }
-        
+
         if (mounted) {
           setState(() {
             emails = serverEmails;
@@ -145,6 +149,7 @@ class _EmailListScreenState extends State<EmailListScreen> {
   }
 
   Future<void> _refreshEmails() async {
+    await _loadInitialData();
     final token = await AuthService().getToken();
     // Wenn wir in "inbox" sind, synce auch IMAP
     if (currentFolder == 'inbox') {
@@ -156,7 +161,6 @@ class _EmailListScreenState extends State<EmailListScreen> {
             .get(
               Uri.parse(imapUrl),
               headers: {
-                
                 'Authorization': 'Bearer $token',
                 'Accept': 'application/json',
               },
@@ -182,7 +186,6 @@ class _EmailListScreenState extends State<EmailListScreen> {
       final response = await http.delete(
         Uri.parse('$apiUrl/emails/$id'),
         headers: {
-          
           'Authorization': 'Bearer $token',
           'Accept': 'application/json',
         },
@@ -221,7 +224,7 @@ class _EmailListScreenState extends State<EmailListScreen> {
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
-          
+
           'Authorization': 'Bearer $token',
         },
         body: json.encode({'folder': 'archive'}),
@@ -260,7 +263,6 @@ class _EmailListScreenState extends State<EmailListScreen> {
       await http.patch(
         Uri.parse('$apiUrl/emails/$id/read'),
         headers: {
-          
           'Authorization': 'Bearer $token',
           'Accept': 'application/json',
         },
@@ -452,20 +454,21 @@ class _EmailListScreenState extends State<EmailListScreen> {
           fetchEmails();
         },
       ),
-      
+
       floatingActionButton: FloatingActionButton(
         onPressed: () async {
           await Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => ComposeEmailScreen(
-                accountId: selectedAccount?['id'],
-              ),
+              builder: (context) =>
+                  ComposeEmailScreen(accountId: selectedAccount?['id']),
             ),
           );
           fetchEmails(); // Reload after sending
         },
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.grey[800] : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? Colors.grey[800]
+            : Colors.white,
         elevation: 4,
         child: const Icon(Icons.edit, color: Color(0xFF0078D4)), // outlookBlue
       ),

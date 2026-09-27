@@ -69,7 +69,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json',
                 'Authorization': 'Bearer $token',
-                
               },
               body: jsonEncode(bodyData),
             )
@@ -79,7 +78,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json',
                 'Authorization': 'Bearer $token',
-                
               },
               body: jsonEncode(bodyData),
             );
@@ -98,7 +96,9 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       } else {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Fehler beim Speichern')),
+            SnackBar(
+              content: Text('Fehler ${response.statusCode}: ${response.body}'),
+            ),
           );
         }
       }
@@ -142,7 +142,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         headers: {
           'Accept': 'application/json',
           'Authorization': 'Bearer $token',
-          
         },
       );
       if (response.statusCode == 200 && mounted) {

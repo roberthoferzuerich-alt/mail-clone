@@ -98,14 +98,13 @@ class _ComposeEmailScreenState extends State<ComposeEmailScreen> {
         Uri.parse('https://rhz.internet-box.ch:8444/api/emails'),
       );
 
-      
-    request.headers['Authorization'] = 'Bearer $token';
-    request.headers['Accept'] = 'application/json';
+      request.headers['Authorization'] = 'Bearer $token';
+      request.headers['Accept'] = 'application/json';
       request.fields['sender'] = _toController.text;
       request.fields['subject'] = _subjectController.text;
       request.fields['body'] = _bodyController.text;
       if (widget.accountId != null) {
-          request.fields['account_id'] = widget.accountId.toString();
+        request.fields['account_id'] = widget.accountId.toString();
       }
 
       for (var file in attachedFiles) {
@@ -135,9 +134,9 @@ class _ComposeEmailScreenState extends State<ComposeEmailScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Fehler beim Senden der E-Mail')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Fehler: $e')));
       }
     } finally {
       if (mounted) {
