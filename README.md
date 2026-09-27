@@ -126,7 +126,7 @@ Falls Sie eine lokale Backend-Instanz ausführen, passen Sie diese URL entsprech
 
 ## 🔗 Backend-Anbindung
 
-Dieser Flutter-Client arbeitet nahtlos mit dem Laravel-REST-API-Backend **`mail-clone-backend`** zusammen. Das Backend steuert die IMAP-Synchronisation mit echten Mailservern sowie den SMTP-Versand.
+Dieser Flutter-Client arbeitet nahtlos mit dem Laravel-REST-API-Backend [**`mail-clone-backend`**](https://github.com/roberthoferzuerich-alt/mail-clone-backend) zusammen. Das Backend steuert die IMAP-Synchronisation mit echten Mailservern sowie den SMTP-Versand.
 
 ---
 
