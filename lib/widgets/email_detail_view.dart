@@ -1,4 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_widget_from_html/flutter_widget_from_html.dart';
 import '../models/email_model.dart';
 import '../screens/compose_email_screen.dart';
@@ -14,7 +17,11 @@ class EmailDetailView extends StatefulWidget {
   final VoidCallback onArchive;
   final VoidCallback onDelete;
   final ValueChanged<String> onMoveToFolder;
-  final Future<void> Function(int index, MailAttachment attachment)?
+  final Future<void> Function(
+    int index,
+    MailAttachment attachment, {
+    bool forceDownload,
+  })?
   onAttachmentTap;
 
   const EmailDetailView({
@@ -36,23 +43,82 @@ class _EmailDetailViewState extends State<EmailDetailView> {
   final ApiService _apiService = ApiService();
   int? _downloadingIndex;
 
-  Future<void> _handleAttachmentTap(int index, MailAttachment att) async {
+  bool _isImage(String mime, String name) {
+    final m = mime.toLowerCase();
+    final n = name.toLowerCase();
+    return m.startsWith('image/') ||
+        n.endsWith('.png') ||
+        n.endsWith('.jpg') ||
+        n.endsWith('.jpeg') ||
+        n.endsWith('.gif') ||
+        n.endsWith('.webp');
+  }
+
+  bool _isEditableText(String mime, String name) {
+    final m = mime.toLowerCase();
+    final n = name.toLowerCase();
+    return m.startsWith('text/') ||
+        m == 'application/json' ||
+        m == 'application/xml' ||
+        n.endsWith('.txt') ||
+        n.endsWith('.md') ||
+        n.endsWith('.csv') ||
+        n.endsWith('.json') ||
+        n.endsWith('.xml') ||
+        n.endsWith('.log');
+  }
+
+  Future<void> _handleAttachmentAction(
+    int index,
+    MailAttachment att, {
+    required bool forceDownload,
+  }) async {
     if (_downloadingIndex != null) return;
     setState(() => _downloadingIndex = index);
 
     try {
       if (widget.onAttachmentTap != null) {
-        await widget.onAttachmentTap!(index, att);
-      } else {
-        final result = await _apiService.downloadAttachment(
-          emailId: widget.email.id,
-          index: index,
-          fallbackMime: att.mime ?? 'application/octet-stream',
-        );
+        await widget.onAttachmentTap!(index, att, forceDownload: forceDownload);
+        return;
+      }
+
+      final result = await _apiService.downloadAttachment(
+        emailId: widget.email.id,
+        index: index,
+        fallbackMime: att.mime ?? 'application/octet-stream',
+      );
+      if (!mounted) return;
+
+      if (forceDownload) {
         await openAttachmentBytes(
           bytes: result.bytes,
           fileName: att.name,
           mimeType: result.mimeType,
+          forceDownload: true,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('„${att.name}“ heruntergeladen'),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Preview / Edit mode
+      if (_isImage(result.mimeType, att.name)) {
+        await _showImagePreviewDialog(att.name, result.bytes, result.mimeType);
+      } else if (_isEditableText(result.mimeType, att.name)) {
+        await _showTextEditorDialog(att.name, result.bytes, result.mimeType);
+      } else {
+        await openAttachmentBytes(
+          bytes: result.bytes,
+          fileName: att.name,
+          mimeType: result.mimeType,
+          forceDownload: false,
         );
       }
     } catch (e) {
@@ -76,17 +142,221 @@ class _EmailDetailViewState extends State<EmailDetailView> {
     }
   }
 
+  Future<void> _showImagePreviewDialog(
+    String fileName,
+    Uint8List bytes,
+    String mimeType,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900, maxHeight: 720),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.image_outlined, color: AppColors.accent),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => openAttachmentBytes(
+                        bytes: bytes,
+                        fileName: fileName,
+                        mimeType: mimeType,
+                        forceDownload: true,
+                      ),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('Herunterladen'),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(dialogContext),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 4.0,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showTextEditorDialog(
+    String fileName,
+    Uint8List bytes,
+    String mimeType,
+  ) async {
+    final controller = TextEditingController(
+      text: utf8.decode(bytes, allowMalformed: true),
+    );
+    final isMarkdown =
+        fileName.toLowerCase().endsWith('.md') ||
+        fileName.toLowerCase().endsWith('.markdown') ||
+        mimeType.toLowerCase() == 'text/markdown';
+    bool isPreview = isMarkdown;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => Dialog(
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860, maxHeight: 700),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isMarkdown
+                            ? Icons.article_outlined
+                            : Icons.edit_document,
+                        color: AppColors.primaryLight,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      if (isMarkdown) ...[
+                        SegmentedButton<bool>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment<bool>(
+                              value: true,
+                              icon: Icon(Icons.visibility_outlined, size: 16),
+                              label: Text('Vorschau'),
+                            ),
+                            ButtonSegment<bool>(
+                              value: false,
+                              icon: Icon(Icons.edit_outlined, size: 16),
+                              label: Text('Bearbeiten'),
+                            ),
+                          ],
+                          selected: {isPreview},
+                          onSelectionChanged: (selection) {
+                            setDialogState(() => isPreview = selection.first);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      FilledButton.icon(
+                        onPressed: () async {
+                          final editedBytes = Uint8List.fromList(
+                            utf8.encode(controller.text),
+                          );
+                          await openAttachmentBytes(
+                            bytes: editedBytes,
+                            fileName: fileName,
+                            mimeType: mimeType,
+                            forceDownload: true,
+                          );
+                          if (dialogContext.mounted) {
+                            ScaffoldMessenger.of(dialogContext).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '„$fileName“ gespeichert / heruntergeladen',
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.save_alt_rounded, size: 18),
+                        label: const Text('Speichern'),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => Navigator.pop(dialogContext),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: isPreview
+                      ? Markdown(
+                          data: controller.text.isEmpty
+                              ? '*Leeres Dokument*'
+                              : controller.text,
+                          selectable: true,
+                          padding: const EdgeInsets.all(20),
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: TextField(
+                            controller: controller,
+                            maxLines: null,
+                            expands: true,
+                            textAlignVertical: TextAlignVertical.top,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13.5,
+                              height: 1.5,
+                            ),
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    controller.dispose();
+  }
+
   (IconData, Color) _attachmentVisual(MailAttachment att) {
     final mime = (att.mime ?? '').toLowerCase();
     final name = att.name.toLowerCase();
     if (mime == 'application/pdf' || name.endsWith('.pdf')) {
       return (Icons.picture_as_pdf_rounded, AppColors.danger);
     }
-    if (mime.startsWith('image/') ||
-        name.endsWith('.png') ||
-        name.endsWith('.jpg') ||
-        name.endsWith('.jpeg') ||
-        name.endsWith('.webp')) {
+    if (_isImage(mime, name)) {
       return (Icons.image_outlined, AppColors.accent);
     }
     if (mime.contains('spreadsheet') ||
@@ -265,10 +535,7 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                             const SizedBox(height: 2),
                             Text(
                               email.sender,
-                              style: TextStyle(
-                                color: subtleText,
-                                fontSize: 12,
-                              ),
+                              style: TextStyle(color: subtleText, fontSize: 12),
                             ),
                           ],
                         ),
@@ -310,6 +577,10 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                       final isLoading = _downloadingIndex == idx;
                       final (icon, iconColor) = _attachmentVisual(att);
                       final sizeLabel = att.formattedSize;
+                      final canEditInline = _isEditableText(
+                        att.mime ?? '',
+                        att.name,
+                      );
 
                       return Material(
                         color: surface,
@@ -317,14 +588,15 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                         child: InkWell(
                           onTap: isLoading
                               ? null
-                              : () => _handleAttachmentTap(idx, att),
+                              : () => _handleAttachmentAction(
+                                  idx,
+                                  att,
+                                  forceDownload: false,
+                                ),
                           borderRadius: BorderRadius.circular(14),
                           child: Container(
-                            constraints: const BoxConstraints(maxWidth: 280),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
+                            constraints: const BoxConstraints(maxWidth: 320),
+                            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(color: border),
@@ -379,11 +651,42 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Icon(
-                                  Icons.download_rounded,
-                                  size: 18,
-                                  color: subtleText,
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  icon: Icon(
+                                    canEditInline
+                                        ? Icons.edit_outlined
+                                        : Icons.visibility_outlined,
+                                    size: 18,
+                                    color: AppColors.primaryLight,
+                                  ),
+                                  tooltip: canEditInline
+                                      ? 'Ansehen & Bearbeiten'
+                                      : 'Ansehen',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: isLoading
+                                      ? null
+                                      : () => _handleAttachmentAction(
+                                          idx,
+                                          att,
+                                          forceDownload: false,
+                                        ),
+                                ),
+                                IconButton(
+                                  icon: Icon(
+                                    Icons.download_rounded,
+                                    size: 18,
+                                    color: subtleText,
+                                  ),
+                                  tooltip: 'Herunterladen',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: isLoading
+                                      ? null
+                                      : () => _handleAttachmentAction(
+                                          idx,
+                                          att,
+                                          forceDownload: true,
+                                        ),
                                 ),
                               ],
                             ),

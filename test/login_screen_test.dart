@@ -62,10 +62,11 @@ void main() {
     expect(find.text('Hallo Team, alles bereit!'), findsOneWidget);
   });
 
-  testWidgets('EmailDetailView renders clickable attachments with size', (
+  testWidgets('EmailDetailView renders clickable attachments with preview and download', (
     WidgetTester tester,
   ) async {
     int? tappedIndex;
+    bool? forcedDownload;
     final email = EmailModel(
       id: 99,
       sender: 'billing@example.com',
@@ -91,8 +92,9 @@ void main() {
             onArchive: () {},
             onDelete: () {},
             onMoveToFolder: (_) {},
-            onAttachmentTap: (index, _) async {
+            onAttachmentTap: (index, _, {bool forceDownload = false}) async {
               tappedIndex = index;
+              forcedDownload = forceDownload;
             },
           ),
         ),
@@ -105,7 +107,12 @@ void main() {
 
     await tester.tap(find.text('Rechnung_2026.pdf'));
     await tester.pumpAndSettle();
-
     expect(tappedIndex, 0);
+    expect(forcedDownload, isFalse);
+
+    await tester.tap(find.byTooltip('Herunterladen'));
+    await tester.pumpAndSettle();
+    expect(tappedIndex, 0);
+    expect(forcedDownload, isTrue);
   });
 }

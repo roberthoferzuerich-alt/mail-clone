@@ -7,6 +7,7 @@ Future<void> openAttachmentBytes({
   required Uint8List bytes,
   required String fileName,
   required String mimeType,
+  bool forceDownload = false,
 }) async {
   final blob = web.Blob(
     <JSAny>[bytes.toJS].toJS,
@@ -15,9 +16,10 @@ Future<void> openAttachmentBytes({
   final blobUrl = web.URL.createObjectURL(blob);
 
   final isPreviewable =
-      mimeType.startsWith('image/') ||
-      mimeType == 'application/pdf' ||
-      mimeType.startsWith('text/');
+      !forceDownload &&
+      (mimeType.startsWith('image/') ||
+          mimeType == 'application/pdf' ||
+          mimeType.startsWith('text/'));
 
   if (isPreviewable) {
     final opened = web.window.open(blobUrl, '_blank');
