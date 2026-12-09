@@ -477,16 +477,100 @@ class _EmailDetailViewState extends State<EmailDetailView> {
     );
     bool isPreview = initialPreviewMarkdown;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = Theme.of(context).colorScheme.onSurface;
+    final maxDialogHeight = MediaQuery.sizeOf(context).height * 0.88;
+    final scrollController = ScrollController();
+
+    final markdownStyle = MarkdownStyleSheet.fromTheme(Theme.of(context))
+        .copyWith(
+          p: TextStyle(color: textColor, fontSize: 15, height: 1.55),
+          h1: TextStyle(
+            color: textColor,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+            height: 1.35,
+          ),
+          h2: TextStyle(
+            color: textColor,
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            height: 1.35,
+          ),
+          h3: TextStyle(
+            color: textColor,
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            height: 1.4,
+          ),
+          strong: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+          em: TextStyle(color: textColor, fontStyle: FontStyle.italic),
+          listBullet: TextStyle(color: textColor, fontSize: 15),
+          code: TextStyle(
+            fontFamily: 'monospace',
+            fontFamilyFallback: const ['Consolas', 'Courier New'],
+            fontSize: 13.5,
+            color: isDark ? Colors.amber.shade200 : Colors.deepOrange.shade800,
+            backgroundColor: isDark
+                ? Colors.white.withValues(alpha: 0.1)
+                : Colors.black.withValues(alpha: 0.06),
+          ),
+          codeblockPadding: const EdgeInsets.all(14),
+          codeblockDecoration: BoxDecoration(
+            color: isDark
+                ? Colors.black.withValues(alpha: 0.35)
+                : Colors.grey.shade100,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: textColor.withValues(alpha: 0.15)),
+          ),
+          blockquotePadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 8,
+          ),
+          blockquoteDecoration: BoxDecoration(
+            color: AppColors.primary.withValues(alpha: 0.08),
+            border: const Border(
+              left: BorderSide(color: AppColors.primary, width: 4),
+            ),
+            borderRadius: const BorderRadius.only(
+              topRight: Radius.circular(6),
+              bottomRight: Radius.circular(6),
+            ),
+          ),
+          tableHead: TextStyle(
+            color: textColor,
+            fontWeight: FontWeight.bold,
+            fontSize: 14,
+          ),
+          tableBody: TextStyle(color: textColor, fontSize: 14),
+          tableBorder: TableBorder.all(
+            color: textColor.withValues(alpha: 0.2),
+            width: 1,
+          ),
+          tableCellsPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 8,
+          ),
+          horizontalRuleDecoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: textColor.withValues(alpha: 0.2)),
+            ),
+          ),
+        );
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => Dialog(
-          insetPadding: const EdgeInsets.all(24),
+          insetPadding: const EdgeInsets.all(20),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
           ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860, maxHeight: 700),
+            constraints: BoxConstraints(
+              maxWidth: 960,
+              maxHeight: maxDialogHeight,
+            ),
             child: Column(
               children: [
                 Padding(
@@ -569,12 +653,20 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                 const Divider(height: 1),
                 Expanded(
                   child: isPreview
-                      ? Markdown(
-                          data: controller.text.isEmpty
-                              ? '*Leeres Dokument*'
-                              : controller.text,
-                          selectable: true,
-                          padding: const EdgeInsets.all(20),
+                      ? Scrollbar(
+                          controller: scrollController,
+                          thumbVisibility: true,
+                          child: SingleChildScrollView(
+                            controller: scrollController,
+                            padding: const EdgeInsets.all(24),
+                            child: MarkdownBody(
+                              data: controller.text.isEmpty
+                                  ? '*Leeres Dokument*'
+                                  : controller.text,
+                              selectable: true,
+                              styleSheet: markdownStyle,
+                            ),
+                          ),
                         )
                       : Padding(
                           padding: const EdgeInsets.all(16),
@@ -585,6 +677,7 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                             textAlignVertical: TextAlignVertical.top,
                             style: const TextStyle(
                               fontFamily: 'monospace',
+                              fontFamilyFallback: ['Consolas', 'Courier New'],
                               fontSize: 13.5,
                               height: 1.5,
                             ),
@@ -600,6 +693,7 @@ class _EmailDetailViewState extends State<EmailDetailView> {
         ),
       ),
     );
+    scrollController.dispose();
     controller.dispose();
   }
 
