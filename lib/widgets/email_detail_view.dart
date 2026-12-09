@@ -901,6 +901,22 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                                   ),
                                 ),
                                 const SizedBox(width: 4),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.visibility_outlined,
+                                    size: 19,
+                                    color: AppColors.primaryLight,
+                                  ),
+                                  tooltip: 'Ansehen',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: isLoading
+                                      ? null
+                                      : () => _handleAttachmentAction(
+                                          idx,
+                                          att,
+                                          action: AttachmentMenuAction.preview,
+                                        ),
+                                ),
                                 PopupMenuButton<AttachmentMenuAction>(
                                   enabled: !isLoading,
                                   tooltip: 'Anhang-Optionen',
