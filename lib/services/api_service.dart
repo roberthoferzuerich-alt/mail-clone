@@ -263,6 +263,15 @@ class ApiService {
             filename: file.name,
           ),
         );
+      } else {
+        final bytes = await file.readAsBytes();
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'attachments[]',
+            bytes,
+            filename: file.name,
+          ),
+        );
       }
     }
 
