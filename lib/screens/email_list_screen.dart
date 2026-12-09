@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-import '../widgets/mail_drawer.dart';
-import 'email_detail_screen.dart';
-import 'compose_email_screen.dart';
-import '../main.dart';
+import '../models/email_model.dart';
+import '../models/mail_account.dart';
+import '../services/api_service.dart';
 import '../services/database_service.dart';
-import '../services/auth_service.dart'; // for apiUrl, outlookBlue
+import '../theme/app_theme.dart';
+import '../utils/date_formatter.dart';
+import '../widgets/email_detail_view.dart';
+import '../widgets/email_list_tile.dart';
+import '../widgets/mail_drawer.dart';
+import 'compose_email_screen.dart';
+import 'email_detail_screen.dart';
 
 class EmailListScreen extends StatefulWidget {
   const EmailListScreen({super.key});
@@ -16,793 +20,894 @@ class EmailListScreen extends StatefulWidget {
 }
 
 class _EmailListScreenState extends State<EmailListScreen> {
-  bool showRelevant = true;
-  String currentFilter = 'Alle Nachrichten';
-  List<dynamic> emails = [];
-  bool isLoading = true;
-  String currentFolder = 'inbox';
-  String searchQuery = '';
+  final ApiService _apiService = ApiService();
+  final DatabaseService _databaseService = DatabaseService();
   final TextEditingController _searchController = TextEditingController();
 
-  Map<String, int> unreadCounts = {};
-  List<dynamic> accounts = [];
-  Map<String, dynamic>? selectedAccount;
+  bool showRelevant = true;
+  String currentFilter = 'Alle';
+  List<EmailModel> emails = [];
+  bool isLoading = true;
+  bool isSyncing = false;
+  bool isDetailBusy = false;
+  String currentFolder = 'inbox';
+  String searchQuery = '';
 
-  final String apiUrl = 'https://rhz.internet-box.ch:8444/api';
+  Map<String, int> unreadCounts = {};
+  List<MailAccount> accounts = [];
+  MailAccount? selectedAccount;
+  EmailModel? selectedEmail;
+  String? userName;
+  String? userEmail;
+  Timer? _autoSyncTimer;
+  double _sidebarWidth = 256;
+  double _inboxWidth = 430;
+  bool _isInboxCollapsed = false;
+
+  static const Map<String, String> _folderTitles = {
+    'inbox': 'Posteingang',
+    'sent': 'Gesendet',
+    'drafts': 'Entwürfe',
+    'archive': 'Archiv',
+    'junk': 'Junk-E-Mail',
+    'trash': 'Papierkorb',
+  };
 
   @override
   void initState() {
     super.initState();
     _loadInitialData();
+    _autoSyncTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => _backgroundSync(),
+    );
   }
 
-  Future<void> _loadInitialData() async {
-    final token = await AuthService().getToken();
-    try {
-      final response = await http.get(
-        Uri.parse('$apiUrl/mail-accounts'),
-        headers: {
-          'Accept': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      );
-      if (response.statusCode == 200) {
-        final accs = jsonDecode(response.body) as List;
-        if (accs.isNotEmpty) {
-          accounts = accs;
-          selectedAccount = accs[0];
-        }
-      }
-    } catch (_) {}
-    fetchEmails();
-    fetchFolderCounts();
+  @override
+  void dispose() {
+    _autoSyncTimer?.cancel();
+    _searchController.dispose();
+    super.dispose();
   }
 
-  Future<void> fetchFolderCounts() async {
-    final token = await AuthService().getToken();
+  Future<void> _backgroundSync() async {
+    if (!mounted || isSyncing || searchQuery.isNotEmpty) return;
+    if (currentFolder != 'inbox' || selectedAccount == null) return;
     try {
-      final response = await http.get(
-        Uri.parse(
-          '$apiUrl/emails/counts${selectedAccount != null ? '?account_id=${selectedAccount!['id']}' : ''}',
-        ),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
-      );
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> data = json.decode(response.body);
-        setState(() {
-          unreadCounts = data.map((key, value) => MapEntry(key, value as int));
-        });
-      }
-    } catch (e) {
-      // Ignore for now
+      await _apiService.syncImap(accountId: selectedAccount!.id);
+      if (!mounted) return;
+      await Future.wait([fetchEmails(), fetchFolderCounts()]);
+    } catch (_) {
+      // Ignore transient network errors during background polling.
     }
   }
 
-  Future<void> fetchEmails() async {
-    final token = await AuthService().getToken();
+  Future<void> _loadUser() async {
+    try {
+      final user = await _apiService.fetchUser();
+      if (!mounted || user == null) return;
+      setState(() {
+        userName = user['name']?.toString();
+        userEmail = user['email']?.toString();
+      });
+    } catch (_) {}
+  }
 
-    // 1. Lokale Mails sofort laden (wenn ein Konto ausgewÃ¤hlt ist und nicht gesucht wird)
+  Future<void> _loadAccounts({bool preserveSelection = true}) async {
+    try {
+      final fetched = await _apiService.fetchAccounts();
+      if (!mounted) return;
+      setState(() {
+        accounts = fetched;
+        if (fetched.isEmpty) {
+          selectedAccount = null;
+        } else if (preserveSelection && selectedAccount != null) {
+          selectedAccount = fetched.firstWhere(
+            (a) => a.id == selectedAccount!.id,
+            orElse: () => fetched.first,
+          );
+        } else {
+          selectedAccount = fetched.first;
+        }
+      });
+    } catch (_) {
+      // Keep existing accounts if offline.
+    }
+  }
+
+  Future<void> _loadInitialData() async {
+    await Future.wait([
+      _loadUser(),
+      _loadAccounts(preserveSelection: false),
+    ]);
+    if (!mounted) return;
+    await Future.wait([fetchEmails(), fetchFolderCounts()]);
+  }
+
+  Future<void> fetchFolderCounts() async {
+    try {
+      final counts = await _apiService.fetchFolderCounts(
+        accountId: selectedAccount?.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        unreadCounts = counts;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> fetchEmails() async {
     if (selectedAccount != null && searchQuery.isEmpty) {
-      final localEmails = await DatabaseService().getEmails(
-        selectedAccount!['id'],
+      final localEmails = await _databaseService.getEmails(
+        selectedAccount!.id,
         currentFolder,
       );
+      if (!mounted) return;
       if (localEmails.isNotEmpty) {
         setState(() {
           emails = localEmails;
           isLoading = false;
         });
       } else {
-        setState(() {
-          isLoading = true;
-        });
+        setState(() => isLoading = true);
       }
-    } else {
-      setState(() {
-        isLoading = true;
-      });
+    } else if (mounted) {
+      setState(() => isLoading = true);
     }
 
-    // 2. Im Hintergrund vom Server holen
     try {
-      final response = await http.get(
-        Uri.parse(
-          '$apiUrl/emails?folder=$currentFolder&search=$searchQuery${selectedAccount != null ? '&account_id=${selectedAccount!['id']}' : ''}',
-        ),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
+      final serverEmails = await _apiService.fetchEmails(
+        folder: currentFolder,
+        search: searchQuery,
+        accountId: selectedAccount?.id,
       );
 
-      if (response.statusCode == 200) {
-        final List<dynamic> serverEmails = json.decode(response.body);
-
-        // Lokal cachen, wenn es keine Suche ist
-        if (selectedAccount != null && searchQuery.isEmpty) {
-          // FÃ¼ge die account_id zu den Mails hinzu, falls sie fehlt
-          for (var e in serverEmails) {
-            e['mail_account_id'] = selectedAccount!['id'];
-          }
-          await DatabaseService().saveEmails(serverEmails);
-        }
-
-        if (mounted) {
-          setState(() {
-            emails = serverEmails;
-            isLoading = false;
-          });
-        }
-      } else {
-        throw Exception('Fehler beim Laden der E-Mails');
+      if (selectedAccount != null && searchQuery.isEmpty) {
+        await _databaseService.saveEmails(serverEmails);
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          isLoading = false;
-        });
-      }
+
+      if (!mounted) return;
+      setState(() {
+        emails = serverEmails;
+        isLoading = false;
+        if (selectedEmail != null) {
+          final stillPresent = serverEmails.where(
+            (e) => e.id == selectedEmail!.id,
+          );
+          selectedEmail = stillPresent.isNotEmpty ? stillPresent.first : null;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => isLoading = false);
     }
   }
 
   Future<void> _refreshEmails() async {
-    await _loadInitialData();
-    final token = await AuthService().getToken();
-    // Wenn wir in "inbox" sind, synce auch IMAP
-    if (currentFolder == 'inbox') {
-      try {
-        final imapUrl = selectedAccount != null
-            ? '$apiUrl/imap/sync?account_id=${selectedAccount!['id']}'
-            : '$apiUrl/imap/sync';
-        await http
-            .get(
-              Uri.parse(imapUrl),
-              headers: {
-                'Authorization': 'Bearer $token',
-                'Accept': 'application/json',
-              },
-            )
-            .timeout(const Duration(seconds: 15));
-      } catch (_) {}
-    }
-    await fetchEmails();
-  }
-
-  Future<void> _deleteEmail(int id, int index) async {
-    final token = await AuthService().getToken();
-    final deletedEmail = emails.firstWhere(
-      (e) => e['id'] == id,
-      orElse: () => null,
-    );
-    setState(() {
-      emails.removeWhere((e) => e['id'] == id);
-      DatabaseService().deleteEmail(id);
-    });
-
+    if (isSyncing) return;
+    setState(() => isSyncing = true);
     try {
-      final response = await http.delete(
-        Uri.parse('$apiUrl/emails/$id'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
-      );
-      if (response.statusCode == 200) {
-        fetchFolderCounts();
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('E-Mail gelöscht!')));
+      await _loadAccounts(preserveSelection: true);
+      String? syncMessage;
+      String? syncError;
+      if (currentFolder == 'inbox' && selectedAccount != null) {
+        try {
+          syncMessage = await _apiService.syncImap(
+            accountId: selectedAccount!.id,
+          );
+        } catch (e) {
+          syncError = e.toString().replaceFirst('Exception: ', '');
         }
-      } else {
-        throw Exception();
       }
-    } catch (e) {
-      setState(() {
-        emails.insert(index, deletedEmail);
-      });
-    }
-  }
-
-  Future<void> _archiveEmail(int id, int index) async {
-    final token = await AuthService().getToken();
-    final archivedEmail = emails.firstWhere(
-      (e) => e['id'] == id,
-      orElse: () => null,
-    );
-    setState(() {
-      emails.removeWhere((e) => e['id'] == id);
-      DatabaseService().deleteEmail(id);
-    });
-
-    try {
-      final response = await http.patch(
-        Uri.parse('$apiUrl/emails/$id/move'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-
-          'Authorization': 'Bearer $token',
-        },
-        body: json.encode({'folder': 'archive'}),
-      );
-      if (response.statusCode != 200) {
-        throw Exception();
-      } else {
-        fetchFolderCounts();
-        if (mounted) {
+      if (!mounted) return;
+      await Future.wait([fetchEmails(), fetchFolderCounts()]);
+      if (mounted) {
+        final feedback = syncError ?? syncMessage;
+        if (feedback != null && feedback.isNotEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('E-Mail ins Archiv verschoben!')),
+            SnackBar(
+              content: Text(
+                feedback,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+              backgroundColor: syncError != null ? AppColors.danger : null,
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: syncError != null ? 5 : 2),
+            ),
           );
         }
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          emails.insert(index, archivedEmail);
-        });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Fehler beim Archivieren: $e')));
-      }
+    } finally {
+      if (mounted) setState(() => isSyncing = false);
     }
   }
 
-  Future<void> _markAsRead(int id, int index) async {
-    final token = await AuthService().getToken();
-    if (emails[index]['isRead'] == true) return;
+  Future<void> _deleteEmail(EmailModel email) async {
+    final originalIndex = emails.indexWhere((e) => e.id == email.id);
+    if (originalIndex == -1) return;
 
     setState(() {
-      emails[index]['isRead'] = true;
+      emails.removeAt(originalIndex);
+      if (selectedEmail?.id == email.id) selectedEmail = null;
+      isDetailBusy = true;
     });
+    await _databaseService.deleteEmail(email.id);
 
     try {
-      await http.patch(
-        Uri.parse('$apiUrl/emails/$id/read'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
-      );
+      await _apiService.deleteEmail(email.id);
       fetchFolderCounts();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('E-Mail gelöscht'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     } catch (e) {
-      // ignore
+      if (!mounted) return;
+      setState(() {
+        final insertIndex = originalIndex.clamp(0, emails.length);
+        emails.insert(insertIndex, email);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Fehler beim Löschen: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => isDetailBusy = false);
     }
   }
 
-  List<dynamic> get displayedEmails {
+  Future<void> _moveEmail(EmailModel email, String targetFolder) async {
+    if (targetFolder == currentFolder) return;
+    final originalIndex = emails.indexWhere((e) => e.id == email.id);
+    if (originalIndex == -1) return;
+
+    setState(() {
+      emails.removeAt(originalIndex);
+      if (selectedEmail?.id == email.id) selectedEmail = null;
+      isDetailBusy = true;
+    });
+    await _databaseService.moveEmail(email.id, targetFolder);
+
+    try {
+      await _apiService.moveEmail(email.id, targetFolder);
+      fetchFolderCounts();
+      if (mounted) {
+        final folderName = _folderTitles[targetFolder] ?? targetFolder;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Verschoben nach $folderName'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      await _databaseService.moveEmail(email.id, currentFolder);
+      if (!mounted) return;
+      setState(() {
+        final insertIndex = originalIndex.clamp(0, emails.length);
+        emails.insert(insertIndex, email);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Fehler beim Verschieben: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => isDetailBusy = false);
+    }
+  }
+
+  Future<void> _markAsRead(EmailModel email) async {
+    if (email.isRead) return;
+    final originalIndex = emails.indexWhere((e) => e.id == email.id);
+    if (originalIndex == -1) return;
+
+    final updated = email.copyWith(isRead: true);
+    setState(() {
+      emails[originalIndex] = updated;
+      if (selectedEmail?.id == email.id) {
+        selectedEmail = updated;
+      }
+    });
+    await _databaseService.updateReadStatus(email.id, true);
+
+    try {
+      await _apiService.markAsRead(email.id);
+      fetchFolderCounts();
+    } catch (_) {}
+  }
+
+  Future<void> _openCompose() async {
+    final sent = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) =>
+            ComposeEmailScreen(accountId: selectedAccount?.id),
+      ),
+    );
+    if (sent == true && mounted) {
+      fetchEmails();
+      fetchFolderCounts();
+    }
+  }
+
+  List<EmailModel> get displayedEmails {
     return emails.where((email) {
-      final sender = (email['sender'] ?? '').toLowerCase();
-      final isNewsletter =
-          sender.contains('newsletter') ||
-          sender.contains('noreply') ||
-          sender.contains('no-reply') ||
-          sender.contains('marketing') ||
-          sender.contains('info@') ||
-          sender.contains('news@');
-
-      bool matchesTabs = showRelevant ? !isNewsletter : isNewsletter;
-      if (!matchesTabs) return false;
-
-      if (currentFilter == 'Ungelesen') {
-        final isRead =
-            email['is_read'] == 1 ||
-            email['is_read'] == true ||
-            email['is_read'] == '1';
-        if (isRead) return false;
-      } else if (currentFilter == 'Mit Dateien') {
-        final hasAttachments =
-            email['attachments'] != null &&
-            (email['attachments'] as List).isNotEmpty;
-        if (!hasAttachments) return false;
+      if (currentFolder == 'inbox') {
+        final matchesTabs = showRelevant
+            ? !email.isNewsletter
+            : email.isNewsletter;
+        if (!matchesTabs) return false;
       }
 
+      if (currentFilter == 'Ungelesen' && email.isRead) return false;
+      if (currentFilter == 'Anhänge' && email.attachments.isEmpty) return false;
       return true;
     }).toList();
   }
 
-  PopupMenuItem<String> _buildPopupItem(
-    String title,
-    IconData icon,
-    bool isDark,
-  ) {
-    return PopupMenuItem<String>(
-      value: title,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              Icon(
-                icon,
-                color: isDark ? Colors.white70 : Colors.grey[700],
-                size: 20,
-              ),
-              const SizedBox(width: 12),
-              Text(title),
-            ],
-          ),
-          if (currentFilter == title)
-            const Icon(Icons.radio_button_checked, color: outlookBlue, size: 20)
-          else
-            Icon(
-              Icons.radio_button_unchecked,
-              color: Colors.grey[400],
-              size: 20,
-            ),
-        ],
-      ),
-    );
+  List<Object> _buildGroupedItems(List<EmailModel> list) {
+    final items = <Object>[];
+    String? lastGroup;
+    for (final email in list) {
+      final group = dateGroupLabel(email.parsedDate);
+      if (group != lastGroup) {
+        items.add(group);
+        lastGroup = group;
+      }
+      items.add(email);
+    }
+    return items;
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final topBarColor = isDark ? Colors.black87 : outlookBlue;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 900;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final border = isDark ? AppColors.darkBorder : AppColors.lightBorder;
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        leading: Builder(
-          builder: (context) {
-            final isGmail =
-                selectedAccount != null &&
-                selectedAccount!['email'].toString().toLowerCase().contains(
-                  'gmail',
-                );
-            return IconButton(
-              icon: CircleAvatar(
-                backgroundColor: selectedAccount == null
-                    ? (isDark ? Colors.grey[800] : Colors.white)
-                    : (isGmail ? Colors.red : Colors.blue.shade800),
-                child: selectedAccount == null
-                    ? Icon(
-                        Icons.home,
-                        color: isDark ? Colors.white : outlookBlue,
-                      )
-                    : Text(
-                        isGmail
-                            ? 'G'
-                            : selectedAccount!['email']
-                                  .split('@')
-                                  .last[0]
-                                  .toUpperCase(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 20,
-                        ),
-                      ),
-              ),
-              onPressed: () => Scaffold.of(context).openDrawer(),
-            );
-          },
-        ),
-        title: Container(
-          height: 38,
-          decoration: BoxDecoration(
-            color: isDark ? Colors.grey[800] : Colors.white.withOpacity(0.2),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: TextField(
-            controller: _searchController,
-            style: const TextStyle(color: Colors.white),
-            cursorColor: Colors.white,
-            decoration: InputDecoration(
-              hintText: 'Suchen in ${currentFolder.toUpperCase()}...',
-              hintStyle: const TextStyle(color: Colors.white70),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 10,
-              ),
-              isDense: true,
-            ),
-            onSubmitted: (value) {
-              setState(() {
-                searchQuery = value;
-              });
-              fetchEmails();
-            },
-          ),
-        ),
-        actions: [
-          if (searchQuery.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.clear),
-              onPressed: () {
-                _searchController.clear();
-                setState(() {
-                  searchQuery = '';
-                });
-                fetchEmails();
-              },
-            ),
-          IconButton(
-            icon: const Icon(Icons.search),
-            onPressed: () {
-              setState(() {
-                searchQuery = _searchController.text;
-              });
-              fetchEmails();
-            },
-          ),
-        ],
-      ),
-      drawer: MailDrawer(
-        currentFolder: currentFolder,
-        unreadCounts: unreadCounts,
-        accounts: accounts,
-        selectedAccount: selectedAccount,
-        onAccountSelected: (acc) {
-          setState(() {
-            selectedAccount = acc;
-            currentFolder = 'inbox';
-          });
-          fetchEmails();
-          fetchFolderCounts();
-        },
-        onFolderSelected: (folder) {
-          setState(() {
-            currentFolder = folder;
-            searchQuery = '';
-            _searchController.clear();
-          });
-          fetchEmails();
-        },
-      ),
+        if (isWide) {
+          final maxSidebar = (constraints.maxWidth * 0.3).clamp(220.0, 360.0);
+          final effectiveSidebar = _sidebarWidth.clamp(200.0, maxSidebar);
+          final maxInbox = (constraints.maxWidth - effectiveSidebar - 320.0)
+              .clamp(280.0, 720.0);
+          final effectiveInbox = _inboxWidth.clamp(280.0, maxInbox);
 
-      floatingActionButton: FloatingActionButton(
-        onPressed: () async {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) =>
-                  ComposeEmailScreen(accountId: selectedAccount?['id']),
-            ),
-          );
-          fetchEmails(); // Reload after sending
-        },
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? Colors.grey[800]
-            : Colors.white,
-        elevation: 4,
-        child: const Icon(Icons.edit, color: Color(0xFF0078D4)), // outlookBlue
-      ),
-      body: Column(
-        children: [
-          // Filter / Tabs Row
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            decoration: BoxDecoration(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              border: Border(
-                bottom: BorderSide(color: Colors.grey.withOpacity(0.2)),
-              ),
-            ),
-            child: Row(
+          return Scaffold(
+            body: Row(
               children: [
-                GestureDetector(
-                  onTap: () {
-                    setState(() {
-                      showRelevant = true;
-                    });
-                  },
-                  child: Column(
-                    children: [
-                      Text(
-                        'Relevant',
-                        style: TextStyle(
-                          fontWeight: showRelevant
-                              ? FontWeight.bold
-                              : FontWeight.normal,
-                          color: showRelevant
-                              ? (isDark ? Colors.white : outlookBlue)
-                              : Colors.grey,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      if (showRelevant)
-                        Container(
-                          height: 2,
-                          width: 40,
-                          color: isDark ? Colors.white : outlookBlue,
-                        )
-                      else
-                        const SizedBox(height: 2),
-                    ],
+                SizedBox(
+                  width: effectiveSidebar,
+                  child: MailDrawer(
+                    currentFolder: currentFolder,
+                    unreadCounts: unreadCounts,
+                    accounts: accounts,
+                    selectedAccount: selectedAccount,
+                    userName: userName,
+                    userEmail: userEmail,
+                    isPermanentSidebar: true,
+                    onComposePressed: _openCompose,
+                    onAccountSelected: _handleAccountSwitch,
+                    onFolderSelected: _handleFolderSwitch,
                   ),
                 ),
-                const SizedBox(width: 24),
-                GestureDetector(
-                  onTap: () {
+                _PaneResizer(
+                  borderColor: border,
+                  onDrag: (delta) {
                     setState(() {
-                      showRelevant = false;
+                      _sidebarWidth = (_sidebarWidth + delta).clamp(
+                        200.0,
+                        maxSidebar,
+                      );
                     });
                   },
-                  child: Column(
-                    children: [
-                      Text(
-                        'Sonstige',
-                        style: TextStyle(
-                          fontWeight: !showRelevant
-                              ? FontWeight.bold
-                              : FontWeight.normal,
-                          color: !showRelevant
-                              ? (isDark ? Colors.white : outlookBlue)
-                              : Colors.grey,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      if (!showRelevant)
-                        Container(
-                          height: 2,
-                          width: 40,
-                          color: isDark ? Colors.white : outlookBlue,
-                        )
-                      else
-                        const SizedBox(height: 2),
-                    ],
-                  ),
                 ),
-                const Spacer(),
-                PopupMenuButton<String>(
-                  onSelected: (String value) {
-                    setState(() {
-                      currentFilter = value;
-                    });
-                  },
-                  position: PopupMenuPosition.under,
-                  color: isDark ? Colors.grey[850] : Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.filter_list,
-                        size: 18,
-                        color: currentFilter != 'Alle Nachrichten'
-                            ? outlookBlue
-                            : (isDark ? Colors.white : Colors.black87),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        currentFilter == 'Alle Nachrichten'
-                            ? 'Filter'
-                            : currentFilter,
-                        style: TextStyle(
-                          color: currentFilter != 'Alle Nachrichten'
-                              ? outlookBlue
-                              : (isDark ? Colors.white : Colors.black87),
-                          fontWeight: currentFilter != 'Alle Nachrichten'
-                              ? FontWeight.bold
-                              : FontWeight.normal,
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeInOut,
+                  width: _isInboxCollapsed ? 0 : effectiveInbox,
+                  clipBehavior: Clip.hardEdge,
+                  decoration: const BoxDecoration(),
+                  child: _isInboxCollapsed
+                      ? const SizedBox.shrink()
+                      : OverflowBox(
+                          alignment: Alignment.topLeft,
+                          minWidth: effectiveInbox,
+                          maxWidth: effectiveInbox,
+                          child: _buildMailFeedColumn(isWide: true),
                         ),
-                      ),
+                ),
+                if (!_isInboxCollapsed)
+                  _PaneResizer(
+                    borderColor: border,
+                    onDrag: (delta) {
+                      setState(() {
+                        final next = _inboxWidth + delta;
+                        if (next < 220.0) {
+                          _isInboxCollapsed = true;
+                        } else {
+                          _inboxWidth = next.clamp(280.0, maxInbox);
+                        }
+                      });
+                    },
+                  ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      _buildReadingPane(),
+                      if (_isInboxCollapsed)
+                        Positioned(
+                          left: 12,
+                          top: 12,
+                          child: FilledButton.tonalIcon(
+                            onPressed: () {
+                              setState(() => _isInboxCollapsed = false);
+                            },
+                            icon: const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                            ),
+                            label: Text(
+                              _folderTitles[currentFolder] ?? 'Posteingang',
+                            ),
+                          ),
+                        ),
                     ],
                   ),
-                  itemBuilder: (BuildContext context) =>
-                      <PopupMenuEntry<String>>[
-                        _buildPopupItem(
-                          'Alle Nachrichten',
-                          Icons.mail_outline,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Ungelesen',
-                          Icons.mark_email_unread_outlined,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Gekennzeichnet',
-                          Icons.flag_outlined,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Angeheftet',
-                          Icons.push_pin_outlined,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Kategorisiert',
-                          Icons.label_outline,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Für mich',
-                          Icons.person_outline,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Mit Dateien',
-                          Icons.attach_file,
-                          isDark,
-                        ),
-                        _buildPopupItem(
-                          'Erwähnt mich',
-                          Icons.alternate_email,
-                          isDark,
-                        ),
-                        _buildPopupItem('Ereignisse', Icons.event_note, isDark),
-                      ],
                 ),
               ],
             ),
+          );
+        }
+
+        return Scaffold(
+          drawer: MailDrawer(
+            currentFolder: currentFolder,
+            unreadCounts: unreadCounts,
+            accounts: accounts,
+            selectedAccount: selectedAccount,
+            userName: userName,
+            userEmail: userEmail,
+            onAccountSelected: _handleAccountSwitch,
+            onFolderSelected: _handleFolderSwitch,
           ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: _refreshEmails,
-              child: isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : displayedEmails.isEmpty
-                  ? ListView(
-                      children: const [
-                        SizedBox(height: 200),
-                        Center(child: Text('Posteingang ist leer')),
-                      ],
-                    )
-                  : ListView.separated(
-                      itemCount:
-                          displayedEmails.length + 1, // +1 für den Header
-                      separatorBuilder: (context, index) => const Divider(
-                        height: 1,
-                        indent: 72,
-                        color: Colors.black12,
-                      ),
-                      itemBuilder: (context, index) {
-                        if (index == 0) {
-                          return const Padding(
-                            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            child: Text(
-                              'Letzte Woche',
-                              style: TextStyle(
-                                color: Colors.grey,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          );
-                        }
-
-                        final email = displayedEmails[index - 1];
-                        final isRead = email['isRead'] ?? false;
-
-                        return Dismissible(
-                          key: Key(email['id'].toString()),
-                          direction: DismissDirection.horizontal,
-                          background: Container(
-                            color: Colors.green,
-                            alignment: Alignment.centerLeft,
-                            padding: const EdgeInsets.only(left: 20),
-                            child: const Icon(
-                              Icons.archive,
-                              color: Colors.white,
-                            ),
-                          ),
-                          secondaryBackground: Container(
-                            color: Colors.red,
-                            alignment: Alignment.centerRight,
-                            padding: const EdgeInsets.only(right: 20),
-                            child: const Icon(
-                              Icons.delete,
-                              color: Colors.white,
-                            ),
-                          ),
-                          onDismissed: (direction) {
-                            if (direction == DismissDirection.startToEnd) {
-                              _archiveEmail(email['id'], index - 1);
-                            } else if (direction ==
-                                DismissDirection.endToStart) {
-                              _deleteEmail(email['id'], index - 1);
-                            }
-                          },
-                          child: ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 4,
-                            ),
-                            leading: CircleAvatar(
-                              radius: 24,
-                              backgroundColor: Colors
-                                  .primaries[email['sender'].length %
-                                      Colors.primaries.length]
-                                  .shade400,
-                              child: Text(
-                                email['sender'][0].toUpperCase(),
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            title: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    email['sender'].split('@').first,
-                                    style: TextStyle(
-                                      fontWeight: isRead
-                                          ? FontWeight.normal
-                                          : FontWeight.bold,
-                                      fontSize: 16,
-                                      color: Colors.black87,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Text(
-                                  _formatDate(email['date']),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: isRead
-                                        ? FontWeight.normal
-                                        : FontWeight.bold,
-                                    color: isRead ? Colors.grey : outlookBlue,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  email['subject'],
-                                  style: TextStyle(
-                                    fontWeight: isRead
-                                        ? FontWeight.normal
-                                        : FontWeight.bold,
-                                    color: Colors.black87,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  email['body'],
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                            onTap: () {
-                              _markAsRead(email['id'], index - 1);
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => EmailDetailScreen(
-                                    email: email,
-                                    accountId: selectedAccount != null
-                                        ? selectedAccount!['id']
-                                        : null,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        );
-                      },
-                    ),
+          floatingActionButton: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: AppColors.brandGradient,
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.35),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: FloatingActionButton.extended(
+              onPressed: _openCompose,
+              backgroundColor: Colors.transparent,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              icon: const Icon(Icons.edit_rounded),
+              label: const Text(
+                'Verfassen',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
-        ],
+          body: SafeArea(child: _buildMailFeedColumn(isWide: false)),
+        );
+      },
+    );
+  }
+
+  void _handleAccountSwitch(MailAccount acc) {
+    setState(() {
+      selectedAccount = acc;
+      currentFolder = 'inbox';
+      selectedEmail = null;
+    });
+    fetchEmails();
+    fetchFolderCounts();
+  }
+
+  void _handleFolderSwitch(String folder) {
+    setState(() {
+      currentFolder = folder;
+      searchQuery = '';
+      selectedEmail = null;
+      _searchController.clear();
+    });
+    fetchEmails();
+  }
+
+  Widget _buildMailFeedColumn({required bool isWide}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final surface = isDark ? AppColors.darkSurface : AppColors.lightSurface;
+    final border = isDark ? AppColors.darkBorder : AppColors.lightBorder;
+    final visibleEmails = displayedEmails;
+    final groupedItems = _buildGroupedItems(visibleEmails);
+    final folderTitle = _folderTitles[currentFolder] ?? currentFolder;
+
+    return Column(
+      children: [
+        // Floating pill search bar
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: border),
+              boxShadow: isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.04),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+            ),
+            child: Row(
+              children: [
+                if (!isWide)
+                  Builder(
+                    builder: (context) => IconButton(
+                      icon: const Icon(Icons.menu_rounded),
+                      tooltip: 'Menü öffnen',
+                      onPressed: () => Scaffold.of(context).openDrawer(),
+                    ),
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.only(left: 14, right: 6),
+                    child: Icon(
+                      Icons.search_rounded,
+                      size: 20,
+                      color: Colors.grey,
+                    ),
+                  ),
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      hintText: 'In $folderTitle suchen…',
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    onSubmitted: (value) {
+                      setState(() => searchQuery = value.trim());
+                      fetchEmails();
+                    },
+                  ),
+                ),
+                if (searchQuery.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() => searchQuery = '');
+                      fetchEmails();
+                    },
+                  ),
+                IconButton(
+                  icon: isSyncing
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded, size: 20),
+                  tooltip: 'Synchronisieren',
+                  onPressed: isSyncing ? null : _refreshEmails,
+                ),
+                if (isWide)
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                    tooltip: 'Inbox nach innen einklappen',
+                    onPressed: () {
+                      setState(() => _isInboxCollapsed = true);
+                    },
+                  ),
+                const SizedBox(width: 4),
+              ],
+            ),
+          ),
+        ),
+
+        // Segmented Tabs + Filter Chips
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Row(
+            children: [
+              if (currentFolder == 'inbox') ...[
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildSegmentPill('Relevant', showRelevant, () {
+                        setState(() => showRelevant = true);
+                      }),
+                      _buildSegmentPill('Sonstige', !showRelevant, () {
+                        setState(() => showRelevant = false);
+                      }),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: ['Alle', 'Ungelesen', 'Anhänge'].map((filter) {
+                      final active = currentFilter == filter;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            filter,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: active
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                          selected: active,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => currentFilter = filter),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Mail Feed
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _refreshEmails,
+            child: isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : groupedItems.isEmpty
+                ? ListView(
+                    children: [
+                      const SizedBox(height: 120),
+                      Icon(
+                        Icons.mark_email_read_outlined,
+                        size: 56,
+                        color: Colors.grey.withValues(alpha: 0.5),
+                      ),
+                      const SizedBox(height: 12),
+                      Center(
+                        child: Text(
+                          'Alles erledigt in $folderTitle',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Center(
+                        child: Text(
+                          'Nach unten ziehen zum Synchronisieren',
+                          style: TextStyle(color: Colors.grey, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 88),
+                    itemCount: groupedItems.length,
+                    itemBuilder: (context, index) {
+                      final item = groupedItems[index];
+                      if (item is String) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 12, 16, 4),
+                          child: Text(
+                            item.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                              color: isDark
+                                  ? Colors.grey.shade400
+                                  : Colors.grey.shade600,
+                            ),
+                          ),
+                        );
+                      }
+
+                      final email = item as EmailModel;
+                      return EmailListTile(
+                        email: email,
+                        isSelected: isWide && selectedEmail?.id == email.id,
+                        onArchive: () => _moveEmail(email, 'archive'),
+                        onDelete: () => _deleteEmail(email),
+                        onTap: () async {
+                          _markAsRead(email);
+                          final readEmail = email.copyWith(isRead: true);
+                          if (isWide) {
+                            setState(() => selectedEmail = readEmail);
+                          } else {
+                            final action = await Navigator.push<String>(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => EmailDetailScreen(
+                                  email: readEmail,
+                                  accountId: selectedAccount?.id,
+                                ),
+                              ),
+                            );
+                            if (!mounted) return;
+                            if (action == 'deleted' ||
+                                action == 'archived' ||
+                                action == 'moved') {
+                              setState(() {
+                                emails.removeWhere((e) => e.id == email.id);
+                              });
+                              fetchFolderCounts();
+                            }
+                          }
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSegmentPill(String label, bool active, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? AppColors.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: active ? Colors.white : Colors.grey,
+          ),
+        ),
       ),
     );
   }
 
-  String _formatDate(String? isoString) {
-    if (isoString == null) return '';
-    try {
-      final date = DateTime.parse(isoString);
-      return '${date.day}. Sept.'; // Hardcoded für das Design, kann dynamisch gemacht werden
-    } catch (e) {
-      return '';
+  Widget _buildReadingPane() {
+    if (selectedEmail == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.mark_email_unread_outlined,
+                size: 34,
+                color: AppColors.primaryLight,
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Wähle eine Nachricht zum Lesen',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Klicke links auf eine E-Mail oder verfasse eine neue Nachricht.',
+              style: TextStyle(color: Colors.grey, fontSize: 13),
+            ),
+          ],
+        ),
+      );
     }
+
+    final current = selectedEmail!;
+    return EmailDetailView(
+      email: current,
+      accountId: selectedAccount?.id,
+      isBusy: isDetailBusy,
+      onArchive: () => _moveEmail(current, 'archive'),
+      onDelete: () => _deleteEmail(current),
+      onMoveToFolder: (folder) => _moveEmail(current, folder),
+    );
+  }
+}
+
+class _PaneResizer extends StatefulWidget {
+  final Color borderColor;
+  final ValueChanged<double> onDrag;
+
+  const _PaneResizer({required this.borderColor, required this.onDrag});
+
+  @override
+  State<_PaneResizer> createState() => _PaneResizerState();
+}
+
+class _PaneResizerState extends State<_PaneResizer> {
+  bool _isHovering = false;
+  bool _isDragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _isHovering || _isDragging;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _isHovering = true),
+      onExit: (_) => setState(() => _isHovering = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (_) => setState(() => _isDragging = true),
+        onHorizontalDragEnd: (_) => setState(() => _isDragging = false),
+        onHorizontalDragCancel: () => setState(() => _isDragging = false),
+        onHorizontalDragUpdate: (details) => widget.onDrag(details.delta.dx),
+        child: SizedBox(
+          width: 10,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: active ? 3 : 1,
+                color: active ? AppColors.primaryLight : widget.borderColor,
+              ),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: active ? 6 : 4,
+                height: active ? 44 : 28,
+                decoration: BoxDecoration(
+                  color: active
+                      ? AppColors.primaryLight
+                      : widget.borderColor.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

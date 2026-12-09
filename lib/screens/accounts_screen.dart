@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
-import '../services/auth_service.dart';
+import '../models/mail_account.dart';
+import '../services/api_service.dart';
+import '../theme/app_theme.dart';
 import 'add_account_screen.dart';
 
 class AccountsScreen extends StatefulWidget {
@@ -12,9 +12,10 @@ class AccountsScreen extends StatefulWidget {
 }
 
 class _AccountsScreenState extends State<AccountsScreen> {
-  List<dynamic> accounts = [];
+  final ApiService _apiService = ApiService();
+  List<MailAccount> accounts = [];
   bool isLoading = true;
-  final String apiUrl = 'https://rhz.internet-box.ch:8444/api';
+  String? errorMessage;
 
   @override
   void initState() {
@@ -23,37 +24,30 @@ class _AccountsScreenState extends State<AccountsScreen> {
   }
 
   Future<void> _fetchAccounts() async {
-    setState(() => isLoading = true);
-    final token = await AuthService().getToken();
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
     try {
-      final response = await http.get(
-        Uri.parse('$apiUrl/mail-accounts'),
-        headers: {
-          'Accept': 'application/json',
-          'Authorization': 'Bearer $token',
-          
-        },
-      );
-      if (response.statusCode == 200) {
-        setState(() {
-          accounts = jsonDecode(response.body);
-        });
-      }
-    } catch (e) {
-      // ignore
+      final fetched = await _apiService.fetchAccounts();
+      if (!mounted) return;
+      setState(() => accounts = fetched);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => errorMessage = 'Konten konnten nicht geladen werden.');
     } finally {
       if (mounted) setState(() => isLoading = false);
     }
   }
 
-  void _openAddOrEdit([Map<String, dynamic>? account]) async {
-    final result = await Navigator.push(
+  Future<void> _openAddOrEdit([MailAccount? account]) async {
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (context) => AddAccountScreen(existingAccount: account),
       ),
     );
-    if (result == true) {
+    if (result == true && mounted) {
       _fetchAccounts();
     }
   }
@@ -62,48 +56,87 @@ class _AccountsScreenState extends State<AccountsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Konten'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined),
-            onPressed: () {
-              // Maybe toggle edit mode, but for now we just edit on tap
-            },
-          ),
-        ],
+        title: const Text(
+          'E-Mail-Konten',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _openAddOrEdit(),
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('Konto hinzufügen'),
       ),
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              children: [
-                ...accounts.map((acc) {
-                  final isGmail = acc['email']
-                      .toString()
-                      .toLowerCase()
-                      .contains('gmail.com');
-                  return ListTile(
-                    leading: isGmail
-                        ? const Icon(
-                            Icons.g_mobiledata,
-                            size: 40,
-                            color: Colors.red,
-                          ) // Approximation of Google logo
-                        : const Icon(Icons.mail_outline),
-                    title: Text(isGmail ? 'Google' : 'IMAP'),
-                    subtitle: Text(acc['email']),
+          : errorMessage != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(errorMessage!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _fetchAccounts,
+                    child: const Text('Erneut versuchen'),
+                  ),
+                ],
+              ),
+            )
+          : accounts.isEmpty
+          ? const Center(
+              child: Text(
+                'Noch kein E-Mail-Konto verbunden.',
+                style: TextStyle(color: Colors.grey),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: accounts.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final acc = accounts[index];
+                return Card(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    leading: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: acc.isGmail
+                            ? const LinearGradient(
+                                colors: [Color(0xFFEF4444), Color(0xFFF97316)],
+                              )
+                            : AppColors.avatarGradientFor(acc.email),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        acc.avatarInitial,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 18,
+                        ),
+                      ),
+                    ),
+                    title: Text(
+                      acc.email,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      '${acc.isGmail ? 'Google' : 'IMAP'} • ${acc.imapHost}:${acc.imapPort}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () => _openAddOrEdit(acc),
-                  );
-                }),
-                const Divider(height: 1),
-                ListTile(
-                  title: const Text('Konto hinzufügen'),
-                  onTap: () => _openAddOrEdit(),
-                ),
-                ListTile(
-                  title: const Text('Neues Konto erstellen'),
-                  onTap: () {},
-                ),
-              ],
+                  ),
+                );
+              },
             ),
     );
   }
