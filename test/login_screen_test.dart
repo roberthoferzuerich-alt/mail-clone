@@ -62,57 +62,66 @@ void main() {
     expect(find.text('Hallo Team, alles bereit!'), findsOneWidget);
   });
 
-  testWidgets('EmailDetailView renders clickable attachments with preview and download', (
-    WidgetTester tester,
-  ) async {
-    int? tappedIndex;
-    bool? forcedDownload;
-    final email = EmailModel(
-      id: 99,
-      sender: 'billing@example.com',
-      subject: 'Ihre Rechnung',
-      body: '<p>Anbei die Rechnung.</p>',
-      isRead: true,
-      folder: 'inbox',
-      attachments: const [
-        MailAttachment(
-          name: 'Rechnung_2026.pdf',
-          mime: 'application/pdf',
-          size: 51200,
-          path: 'attachments/99/0_Rechnung_2026.pdf',
-        ),
-      ],
-    );
+  testWidgets(
+    'EmailDetailView renders attachment dropdown with all 4 menu options',
+    (WidgetTester tester) async {
+      int? tappedIndex;
+      AttachmentMenuAction? selectedAction;
+      final email = EmailModel(
+        id: 99,
+        sender: 'billing@example.com',
+        subject: 'Ihre Rechnung',
+        body: '<p>Anbei die Rechnung.</p>',
+        isRead: true,
+        folder: 'inbox',
+        attachments: const [
+          MailAttachment(
+            name: 'Rechnung_2026.pdf',
+            mime: 'application/pdf',
+            size: 51200,
+            path: 'attachments/99/0_Rechnung_2026.pdf',
+          ),
+        ],
+      );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: EmailDetailView(
-            email: email,
-            onArchive: () {},
-            onDelete: () {},
-            onMoveToFolder: (_) {},
-            onAttachmentTap: (index, _, {bool forceDownload = false}) async {
-              tappedIndex = index;
-              forcedDownload = forceDownload;
-            },
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EmailDetailView(
+              email: email,
+              onArchive: () {},
+              onDelete: () {},
+              onMoveToFolder: (_) {},
+              onAttachmentAction: (
+                index,
+                _, {
+                AttachmentMenuAction action = AttachmentMenuAction.preview,
+              }) async {
+                tappedIndex = index;
+                selectedAction = action;
+              },
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.text('1 Anhang'), findsOneWidget);
-    expect(find.text('Rechnung_2026.pdf'), findsOneWidget);
-    expect(find.text('50.0 KB'), findsOneWidget);
+      expect(find.text('1 Anhang'), findsOneWidget);
+      expect(find.text('Rechnung_2026.pdf'), findsOneWidget);
+      expect(find.text('50.0 KB'), findsOneWidget);
 
-    await tester.tap(find.text('Rechnung_2026.pdf'));
-    await tester.pumpAndSettle();
-    expect(tappedIndex, 0);
-    expect(forcedDownload, isFalse);
+      await tester.tap(find.byTooltip('Anhang-Optionen'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Herunterladen'));
-    await tester.pumpAndSettle();
-    expect(tappedIndex, 0);
-    expect(forcedDownload, isTrue);
-  });
+      expect(find.text('als Markdown ansehen'), findsOneWidget);
+      expect(find.text('als Text ansehen'), findsOneWidget);
+      expect(find.text('als Excel ansehen'), findsOneWidget);
+      expect(find.text('Speichern unter ...'), findsOneWidget);
+
+      await tester.tap(find.text('als Excel ansehen'));
+      await tester.pumpAndSettle();
+
+      expect(tappedIndex, 0);
+      expect(selectedAction, AttachmentMenuAction.excel);
+    },
+  );
 }

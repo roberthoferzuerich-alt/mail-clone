@@ -10,6 +10,8 @@ import '../theme/app_theme.dart';
 import '../utils/attachment_opener.dart';
 import '../utils/date_formatter.dart';
 
+enum AttachmentMenuAction { preview, markdown, text, excel, saveAs }
+
 class EmailDetailView extends StatefulWidget {
   final EmailModel email;
   final int? accountId;
@@ -20,9 +22,9 @@ class EmailDetailView extends StatefulWidget {
   final Future<void> Function(
     int index,
     MailAttachment attachment, {
-    bool forceDownload,
+    AttachmentMenuAction action,
   })?
-  onAttachmentTap;
+  onAttachmentAction;
 
   const EmailDetailView({
     super.key,
@@ -32,7 +34,7 @@ class EmailDetailView extends StatefulWidget {
     required this.onArchive,
     required this.onDelete,
     required this.onMoveToFolder,
-    this.onAttachmentTap,
+    this.onAttachmentAction,
   });
 
   @override
@@ -54,6 +56,14 @@ class _EmailDetailViewState extends State<EmailDetailView> {
         n.endsWith('.webp');
   }
 
+  bool _isMarkdownFile(String mime, String name) {
+    final m = mime.toLowerCase();
+    final n = name.toLowerCase();
+    return m == 'text/markdown' ||
+        n.endsWith('.md') ||
+        n.endsWith('.markdown');
+  }
+
   bool _isEditableText(String mime, String name) {
     final m = mime.toLowerCase();
     final n = name.toLowerCase();
@@ -71,14 +81,14 @@ class _EmailDetailViewState extends State<EmailDetailView> {
   Future<void> _handleAttachmentAction(
     int index,
     MailAttachment att, {
-    required bool forceDownload,
+    required AttachmentMenuAction action,
   }) async {
     if (_downloadingIndex != null) return;
     setState(() => _downloadingIndex = index);
 
     try {
-      if (widget.onAttachmentTap != null) {
-        await widget.onAttachmentTap!(index, att, forceDownload: forceDownload);
+      if (widget.onAttachmentAction != null) {
+        await widget.onAttachmentAction!(index, att, action: action);
         return;
       }
 
@@ -89,37 +99,62 @@ class _EmailDetailViewState extends State<EmailDetailView> {
       );
       if (!mounted) return;
 
-      if (forceDownload) {
-        await openAttachmentBytes(
-          bytes: result.bytes,
-          fileName: att.name,
-          mimeType: result.mimeType,
-          forceDownload: true,
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('„${att.name}“ heruntergeladen'),
-              behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 2),
-            ),
+      switch (action) {
+        case AttachmentMenuAction.markdown:
+          await _showTextEditorDialog(
+            att.name,
+            result.bytes,
+            result.mimeType,
+            initialPreviewMarkdown: true,
+            allowMarkdownToggle: true,
           );
-        }
-        return;
-      }
-
-      // Preview / Edit mode
-      if (_isImage(result.mimeType, att.name)) {
-        await _showImagePreviewDialog(att.name, result.bytes, result.mimeType);
-      } else if (_isEditableText(result.mimeType, att.name)) {
-        await _showTextEditorDialog(att.name, result.bytes, result.mimeType);
-      } else {
-        await openAttachmentBytes(
-          bytes: result.bytes,
-          fileName: att.name,
-          mimeType: result.mimeType,
-          forceDownload: false,
-        );
+          return;
+        case AttachmentMenuAction.text:
+          await _showTextEditorDialog(
+            att.name,
+            result.bytes,
+            result.mimeType,
+            initialPreviewMarkdown: false,
+            allowMarkdownToggle: true,
+          );
+          return;
+        case AttachmentMenuAction.excel:
+          await _handleOpenAsExcel(att.name, result.bytes, result.mimeType);
+          return;
+        case AttachmentMenuAction.saveAs:
+          await _showSaveAsDialog(att.name, result.bytes, result.mimeType);
+          return;
+        case AttachmentMenuAction.preview:
+          if (_isImage(result.mimeType, att.name)) {
+            await _showImagePreviewDialog(
+              att.name,
+              result.bytes,
+              result.mimeType,
+            );
+          } else if (_isMarkdownFile(result.mimeType, att.name)) {
+            await _showTextEditorDialog(
+              att.name,
+              result.bytes,
+              result.mimeType,
+              initialPreviewMarkdown: true,
+              allowMarkdownToggle: true,
+            );
+          } else if (_isEditableText(result.mimeType, att.name)) {
+            await _showTextEditorDialog(
+              att.name,
+              result.bytes,
+              result.mimeType,
+              initialPreviewMarkdown: false,
+              allowMarkdownToggle: true,
+            );
+          } else {
+            await openAttachmentBytes(
+              bytes: result.bytes,
+              fileName: att.name,
+              mimeType: result.mimeType,
+              forceDownload: false,
+            );
+          }
       }
     } catch (e) {
       if (!mounted) return;
@@ -140,6 +175,226 @@ class _EmailDetailViewState extends State<EmailDetailView> {
         setState(() => _downloadingIndex = null);
       }
     }
+  }
+
+  Future<void> _showSaveAsDialog(
+    String defaultName,
+    Uint8List bytes,
+    String mimeType,
+  ) async {
+    final controller = TextEditingController(text: defaultName);
+    final chosenName = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text(
+          'Speichern unter ...',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Dateiname',
+            prefixIcon: Icon(Icons.insert_drive_file_outlined),
+          ),
+          onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Abbrechen'),
+          ),
+          FilledButton.icon(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            icon: const Icon(Icons.save_alt_rounded, size: 18),
+            label: const Text('Speichern'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (chosenName == null || chosenName.isEmpty || !mounted) return;
+    await openAttachmentBytes(
+      bytes: bytes,
+      fileName: chosenName,
+      mimeType: mimeType,
+      forceDownload: true,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('„$chosenName“ heruntergeladen'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleOpenAsExcel(
+    String fileName,
+    Uint8List bytes,
+    String mimeType,
+  ) async {
+    final lower = fileName.toLowerCase();
+    final isZipOrBinaryExcel =
+        lower.endsWith('.xlsx') ||
+        lower.endsWith('.xls') ||
+        (bytes.length >= 2 && bytes[0] == 0x50 && bytes[1] == 0x4B);
+
+    if (isZipOrBinaryExcel) {
+      await openAttachmentBytes(
+        bytes: bytes,
+        fileName: fileName,
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        forceDownload: true,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '„$fileName“ für Excel heruntergeladen (lokal mit Excel öffnen)',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
+
+    // Parse CSV/TSV/delimited text into a clean interactive spreadsheet table.
+    final content = utf8.decode(bytes, allowMalformed: true);
+    final lines = const LineSplitter()
+        .convert(content)
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+
+    if (lines.isEmpty) {
+      await _showTextEditorDialog(
+        fileName,
+        bytes,
+        mimeType,
+        initialPreviewMarkdown: false,
+        allowMarkdownToggle: false,
+      );
+      return;
+    }
+
+    final firstLine = lines.first;
+    final delimiter = firstLine.contains(';')
+        ? ';'
+        : (firstLine.contains('\t') ? '\t' : ',');
+    final rows = lines
+        .map((line) => line.split(delimiter).map((c) => c.trim()).toList())
+        .toList();
+    final maxCols = rows.fold<int>(
+      1,
+      (max, row) => row.length > max ? row.length : max,
+    );
+    final header = List<String>.generate(
+      maxCols,
+      (i) => i < rows.first.length && rows.first[i].isNotEmpty
+          ? rows.first[i]
+          : 'Spalte ${i + 1}',
+    );
+    final dataRows = rows.length > 1 ? rows.sublist(1) : <List<String>>[];
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960, maxHeight: 700),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.table_chart_outlined,
+                      color: AppColors.success,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '$fileName (Excel-Tabellenansicht)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => openAttachmentBytes(
+                        bytes: bytes,
+                        fileName: lower.endsWith('.csv')
+                            ? fileName
+                            : '$fileName.csv',
+                        mimeType: 'text/csv;charset=utf-8',
+                        forceDownload: true,
+                      ),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('Für Excel laden'),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(dialogContext),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      headingRowColor: WidgetStatePropertyAll(
+                        AppColors.success.withValues(alpha: 0.12),
+                      ),
+                      columns: header
+                          .map(
+                            (h) => DataColumn(
+                              label: Text(
+                                h,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      rows: dataRows
+                          .map(
+                            (row) => DataRow(
+                              cells: List<DataCell>.generate(
+                                maxCols,
+                                (i) => DataCell(
+                                  SelectableText(i < row.length ? row[i] : ''),
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _showImagePreviewDialog(
@@ -213,16 +468,14 @@ class _EmailDetailViewState extends State<EmailDetailView> {
   Future<void> _showTextEditorDialog(
     String fileName,
     Uint8List bytes,
-    String mimeType,
-  ) async {
+    String mimeType, {
+    required bool initialPreviewMarkdown,
+    required bool allowMarkdownToggle,
+  }) async {
     final controller = TextEditingController(
       text: utf8.decode(bytes, allowMalformed: true),
     );
-    final isMarkdown =
-        fileName.toLowerCase().endsWith('.md') ||
-        fileName.toLowerCase().endsWith('.markdown') ||
-        mimeType.toLowerCase() == 'text/markdown';
-    bool isPreview = isMarkdown;
+    bool isPreview = initialPreviewMarkdown;
 
     await showDialog<void>(
       context: context,
@@ -241,7 +494,7 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                   child: Row(
                     children: [
                       Icon(
-                        isMarkdown
+                        isPreview
                             ? Icons.article_outlined
                             : Icons.edit_document,
                         color: AppColors.primaryLight,
@@ -258,19 +511,19 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                           ),
                         ),
                       ),
-                      if (isMarkdown) ...[
+                      if (allowMarkdownToggle) ...[
                         SegmentedButton<bool>(
                           showSelectedIcon: false,
                           segments: const [
                             ButtonSegment<bool>(
                               value: true,
                               icon: Icon(Icons.visibility_outlined, size: 16),
-                              label: Text('Vorschau'),
+                              label: Text('Markdown'),
                             ),
                             ButtonSegment<bool>(
                               value: false,
                               icon: Icon(Icons.edit_outlined, size: 16),
-                              label: Text('Bearbeiten'),
+                              label: Text('Text'),
                             ),
                           ],
                           selected: {isPreview},
@@ -577,10 +830,6 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                       final isLoading = _downloadingIndex == idx;
                       final (icon, iconColor) = _attachmentVisual(att);
                       final sizeLabel = att.formattedSize;
-                      final canEditInline = _isEditableText(
-                        att.mime ?? '',
-                        att.name,
-                      );
 
                       return Material(
                         color: surface,
@@ -591,12 +840,12 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                               : () => _handleAttachmentAction(
                                   idx,
                                   att,
-                                  forceDownload: false,
+                                  action: AttachmentMenuAction.preview,
                                 ),
                           borderRadius: BorderRadius.circular(14),
                           child: Container(
                             constraints: const BoxConstraints(maxWidth: 320),
-                            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                            padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(color: border),
@@ -652,41 +901,105 @@ class _EmailDetailViewState extends State<EmailDetailView> {
                                   ),
                                 ),
                                 const SizedBox(width: 4),
-                                IconButton(
+                                PopupMenuButton<AttachmentMenuAction>(
+                                  enabled: !isLoading,
+                                  tooltip: 'Anhang-Optionen',
                                   icon: Icon(
-                                    canEditInline
-                                        ? Icons.edit_outlined
-                                        : Icons.visibility_outlined,
-                                    size: 18,
-                                    color: AppColors.primaryLight,
-                                  ),
-                                  tooltip: canEditInline
-                                      ? 'Ansehen & Bearbeiten'
-                                      : 'Ansehen',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: isLoading
-                                      ? null
-                                      : () => _handleAttachmentAction(
-                                          idx,
-                                          att,
-                                          forceDownload: false,
-                                        ),
-                                ),
-                                IconButton(
-                                  icon: Icon(
-                                    Icons.download_rounded,
-                                    size: 18,
+                                    Icons.arrow_drop_down_rounded,
+                                    size: 24,
                                     color: subtleText,
                                   ),
-                                  tooltip: 'Herunterladen',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: isLoading
-                                      ? null
-                                      : () => _handleAttachmentAction(
-                                          idx,
-                                          att,
-                                          forceDownload: true,
-                                        ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  onSelected: (selectedAction) =>
+                                      _handleAttachmentAction(
+                                        idx,
+                                        att,
+                                        action: selectedAction,
+                                      ),
+                                  itemBuilder: (context) => const [
+                                    PopupMenuItem(
+                                      value: AttachmentMenuAction.markdown,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.article_outlined,
+                                            size: 18,
+                                            color: AppColors.primaryLight,
+                                          ),
+                                          SizedBox(width: 10),
+                                          Flexible(
+                                            child: Text(
+                                              'als Markdown ansehen',
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: AttachmentMenuAction.text,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.notes_rounded,
+                                            size: 18,
+                                            color: AppColors.accent,
+                                          ),
+                                          SizedBox(width: 10),
+                                          Flexible(
+                                            child: Text(
+                                              'als Text ansehen',
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: AttachmentMenuAction.excel,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.table_chart_outlined,
+                                            size: 18,
+                                            color: AppColors.success,
+                                          ),
+                                          SizedBox(width: 10),
+                                          Flexible(
+                                            child: Text(
+                                              'als Excel ansehen',
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuDivider(),
+                                    PopupMenuItem(
+                                      value: AttachmentMenuAction.saveAs,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.save_alt_rounded,
+                                            size: 18,
+                                          ),
+                                          SizedBox(width: 10),
+                                          Flexible(
+                                            child: Text(
+                                              'Speichern unter ...',
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
