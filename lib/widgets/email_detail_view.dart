@@ -2,16 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html/flutter_widget_from_html.dart';
 import '../models/email_model.dart';
 import '../screens/compose_email_screen.dart';
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/attachment_opener.dart';
 import '../utils/date_formatter.dart';
 
-class EmailDetailView extends StatelessWidget {
+class EmailDetailView extends StatefulWidget {
   final EmailModel email;
   final int? accountId;
   final bool isBusy;
   final VoidCallback onArchive;
   final VoidCallback onDelete;
   final ValueChanged<String> onMoveToFolder;
+  final Future<void> Function(int index, MailAttachment attachment)?
+  onAttachmentTap;
 
   const EmailDetailView({
     super.key,
@@ -21,9 +25,86 @@ class EmailDetailView extends StatelessWidget {
     required this.onArchive,
     required this.onDelete,
     required this.onMoveToFolder,
+    this.onAttachmentTap,
   });
 
+  @override
+  State<EmailDetailView> createState() => _EmailDetailViewState();
+}
+
+class _EmailDetailViewState extends State<EmailDetailView> {
+  final ApiService _apiService = ApiService();
+  int? _downloadingIndex;
+
+  Future<void> _handleAttachmentTap(int index, MailAttachment att) async {
+    if (_downloadingIndex != null) return;
+    setState(() => _downloadingIndex = index);
+
+    try {
+      if (widget.onAttachmentTap != null) {
+        await widget.onAttachmentTap!(index, att);
+      } else {
+        final result = await _apiService.downloadAttachment(
+          emailId: widget.email.id,
+          index: index,
+          fallbackMime: att.mime ?? 'application/octet-stream',
+        );
+        await openAttachmentBytes(
+          bytes: result.bytes,
+          fileName: att.name,
+          mimeType: result.mimeType,
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            message,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          backgroundColor: AppColors.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingIndex = null);
+      }
+    }
+  }
+
+  (IconData, Color) _attachmentVisual(MailAttachment att) {
+    final mime = (att.mime ?? '').toLowerCase();
+    final name = att.name.toLowerCase();
+    if (mime == 'application/pdf' || name.endsWith('.pdf')) {
+      return (Icons.picture_as_pdf_rounded, AppColors.danger);
+    }
+    if (mime.startsWith('image/') ||
+        name.endsWith('.png') ||
+        name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.webp')) {
+      return (Icons.image_outlined, AppColors.accent);
+    }
+    if (mime.contains('spreadsheet') ||
+        mime.contains('excel') ||
+        name.endsWith('.xlsx') ||
+        name.endsWith('.csv')) {
+      return (Icons.table_chart_outlined, AppColors.success);
+    }
+    if (mime.contains('zip') ||
+        mime.contains('archive') ||
+        name.endsWith('.zip')) {
+      return (Icons.folder_zip_outlined, AppColors.warning);
+    }
+    return (Icons.insert_drive_file_outlined, AppColors.primaryLight);
+  }
+
   void _openCompose(BuildContext context, {required bool forward}) {
+    final email = widget.email;
     final originalSubject = email.subject;
     final subject = forward
         ? 'WG: $originalSubject'
@@ -45,7 +126,7 @@ class EmailDetailView extends StatelessWidget {
       context,
       MaterialPageRoute(
         builder: (context) => ComposeEmailScreen(
-          accountId: accountId,
+          accountId: widget.accountId,
           initialTo: forward ? '' : email.sender,
           initialSubject: subject,
           initialBody: quotedBody,
@@ -56,10 +137,12 @@ class EmailDetailView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final email = widget.email;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surface = isDark ? AppColors.darkSurface : AppColors.lightSurface;
     final border = isDark ? AppColors.darkBorder : AppColors.lightBorder;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final subtleText = isDark ? Colors.grey.shade400 : Colors.grey.shade600;
 
     return Column(
       children: [
@@ -95,13 +178,13 @@ class EmailDetailView extends StatelessWidget {
               IconButton.filledTonal(
                 icon: const Icon(Icons.archive_outlined, size: 20),
                 tooltip: 'Archivieren',
-                onPressed: isBusy ? null : onArchive,
+                onPressed: widget.isBusy ? null : widget.onArchive,
               ),
               const SizedBox(width: 6),
               PopupMenuButton<String>(
                 tooltip: 'In Ordner verschieben',
-                enabled: !isBusy,
-                onSelected: onMoveToFolder,
+                enabled: !widget.isBusy,
+                onSelected: widget.onMoveToFolder,
                 icon: const Icon(Icons.drive_file_move_outlined, size: 20),
                 itemBuilder: (context) => const [
                   PopupMenuItem(value: 'inbox', child: Text('Posteingang')),
@@ -118,7 +201,7 @@ class EmailDetailView extends StatelessWidget {
                   color: AppColors.danger,
                 ),
                 tooltip: 'Löschen',
-                onPressed: isBusy ? null : onDelete,
+                onPressed: widget.isBusy ? null : widget.onDelete,
               ),
             ],
           ),
@@ -183,9 +266,7 @@ class EmailDetailView extends StatelessWidget {
                             Text(
                               email.sender,
                               style: TextStyle(
-                                color: isDark
-                                    ? Colors.grey.shade400
-                                    : Colors.grey.shade600,
+                                color: subtleText,
                                 fontSize: 12,
                               ),
                             ),
@@ -194,46 +275,119 @@ class EmailDetailView extends StatelessWidget {
                       ),
                       Text(
                         formatEmailDateTime(email.date),
-                        style: TextStyle(
-                          color: isDark
-                              ? Colors.grey.shade400
-                              : Colors.grey.shade600,
-                          fontSize: 12,
-                        ),
+                        style: TextStyle(color: subtleText, fontSize: 12),
                       ),
                     ],
                   ),
                 ),
                 if (email.attachments.isNotEmpty) ...[
                   const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.attach_file_rounded,
+                        size: 16,
+                        color: subtleText,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${email.attachments.length} ${email.attachments.length == 1 ? 'Anhang' : 'Anhänge'}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: subtleText,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: email.attachments.map((att) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.insert_drive_file_outlined,
-                              size: 16,
-                              color: AppColors.primaryLight,
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: email.attachments.asMap().entries.map((entry) {
+                      final idx = entry.key;
+                      final att = entry.value;
+                      final isLoading = _downloadingIndex == idx;
+                      final (icon, iconColor) = _attachmentVisual(att);
+                      final sizeLabel = att.formattedSize;
+
+                      return Material(
+                        color: surface,
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          onTap: isLoading
+                              ? null
+                              : () => _handleAttachmentTap(idx, att),
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            constraints: const BoxConstraints(maxWidth: 280),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              att.name,
-                              style: const TextStyle(fontSize: 13),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: border),
                             ),
-                          ],
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: iconColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: isLoading
+                                      ? SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: iconColor,
+                                          ),
+                                        )
+                                      : Icon(icon, size: 18, color: iconColor),
+                                ),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        att.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: onSurface,
+                                        ),
+                                      ),
+                                      if (sizeLabel.isNotEmpty)
+                                        Text(
+                                          sizeLabel,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: subtleText,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.download_rounded,
+                                  size: 18,
+                                  color: subtleText,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       );
                     }).toList(),

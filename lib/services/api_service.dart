@@ -202,6 +202,40 @@ class ApiService {
     }
   }
 
+  Future<({Uint8List bytes, String mimeType})> downloadAttachment({
+    required int emailId,
+    required int index,
+    String fallbackMime = 'application/octet-stream',
+  }) async {
+    final response = await http
+        .get(
+          _uri('/emails/$emailId/attachments/$index'),
+          headers: await _headers(),
+        )
+        .timeout(const Duration(seconds: 30));
+
+    if (response.statusCode == 200) {
+      final headerMime = response.headers['content-type']
+          ?.split(';')
+          .first
+          .trim();
+      final mime = (headerMime != null && headerMime.isNotEmpty)
+          ? headerMime
+          : fallbackMime;
+      return (bytes: response.bodyBytes, mimeType: mime);
+    }
+
+    String message = 'HTTP ${response.statusCode}';
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        message = (decoded['message'] ?? decoded['error'] ?? message)
+            .toString();
+      }
+    } catch (_) {}
+    throw Exception('Anhang konnte nicht geladen werden: $message');
+  }
+
   Future<void> sendEmail({
     required String to,
     required String subject,

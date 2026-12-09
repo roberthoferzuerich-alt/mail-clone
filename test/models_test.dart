@@ -46,6 +46,30 @@ void main() {
       expect(utf8B.subject, 'Test Für Mail');
     });
 
+    test('parses attachment metadata and formats file sizes', () {
+      final email = EmailModel.fromJson({
+        'id': 17,
+        'attachments': [
+          {
+            'name': 'rechnung.pdf',
+            'mime': 'application/pdf',
+            'size': 204800,
+            'path': 'attachments/17/0_rechnung.pdf',
+          },
+          {
+            'name': 'foto.jpg',
+            'mime': 'image/jpeg',
+            'size': 2097152,
+          },
+        ],
+      });
+      expect(email.attachments.length, 2);
+      expect(email.attachments[0].name, 'rechnung.pdf');
+      expect(email.attachments[0].mime, 'application/pdf');
+      expect(email.attachments[0].formattedSize, '200.0 KB');
+      expect(email.attachments[1].formattedSize, '2.0 MB');
+    });
+
     test('detects newsletter senders correctly', () {
       final newsletter = EmailModel.fromJson({
         'id': 12,

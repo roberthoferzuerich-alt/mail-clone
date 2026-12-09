@@ -2,21 +2,53 @@ import 'dart:convert';
 
 class MailAttachment {
   final String name;
+  final String? mime;
+  final int? size;
+  final String? path;
   final String? url;
 
-  const MailAttachment({required this.name, this.url});
+  const MailAttachment({
+    required this.name,
+    this.mime,
+    this.size,
+    this.path,
+    this.url,
+  });
 
   factory MailAttachment.fromJson(dynamic json) {
     if (json is Map<String, dynamic>) {
+      final rawSize = json['size'];
+      final parsedSize = rawSize is int
+          ? rawSize
+          : int.tryParse(rawSize?.toString() ?? '');
       return MailAttachment(
         name: (json['name'] ?? json['filename'] ?? 'Datei').toString(),
+        mime: json['mime']?.toString(),
+        size: parsedSize,
+        path: json['path']?.toString(),
         url: json['url']?.toString(),
       );
     }
     return MailAttachment(name: json?.toString() ?? 'Datei');
   }
 
-  Map<String, dynamic> toJson() => {'name': name, if (url != null) 'url': url};
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    if (mime != null) 'mime': mime,
+    if (size != null) 'size': size,
+    if (path != null) 'path': path,
+    if (url != null) 'url': url,
+  };
+
+  String get formattedSize {
+    final bytes = size;
+    if (bytes == null || bytes < 0) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
 }
 
 class EmailModel {
